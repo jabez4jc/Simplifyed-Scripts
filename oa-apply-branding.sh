@@ -120,12 +120,23 @@ benign = [
     re.compile(r"document\.title\s*=\s*\w+\s*===?\s*`OpenAlgo`\s*\?\s*`OpenAlgo`\s*:\s*`\$\{\w+\} \| OpenAlgo`"),
 ]
 
+# The only "OpenAlgo" the rewrite touches: a standalone word. Skipped: parts of
+# identifiers and filenames (OpenAlgoChart-<hash>.js imports, OpenAlgoDataFeed
+# exports, OpenAlgoSetup.exe, OpenAlgo.Desktop_<ver>), paths and repo names
+# (/Applications/OpenAlgo Desktop.app, marketcalls/OpenAlgo-Excel), and the
+# names of OpenAlgo's own products (OpenAlgo MCP / Skills / Desktop).
+brand_word = re.compile(r"(?<![\w/.-])OpenAlgo(?![\w-]|\.\w| (?:MCP|Skills|Desktop)\b)")
+
 def guard(text, label):
     allowed = [m.span() for p in benign for m in p.finditer(text)]
+    rewritten = [m.start() for m in brand_word.finditer(text)]
     hits = []
     for reason, pattern in suspicious:
         for m in pattern.finditer(text):
             if any(lo <= m.start() and m.end() <= hi for lo, hi in allowed):
+                continue
+            # Only a value the rewrite would actually change is a problem.
+            if not any(m.start() <= s < m.end() for s in rewritten):
                 continue
             start = max(0, m.start() - 40)
             hits.append(f"    {label}: {reason}\n      ...{text[start:m.end() + 40]}...")
@@ -143,9 +154,8 @@ def rewrite(text):
     text = re.sub(r"(?<![\w./])(?:www\.)?openalgo\.in(?![\w-]|[./][\w-])", brand_host, text)
     # Capitalised "OpenAlgo" is display copy everywhere in this app. Lowercase
     # `openalgo` is left alone: it is the SDK package name and env-var prefix.
-    # The Home page's "OpenAlgo MCP" / "OpenAlgo Skills" cards name OpenAlgo's
-    # own products, so they keep upstream's name.
-    text = re.sub(r"OpenAlgo(?! (?:MCP|Skills)\b)", brand_name, text)
+    # See brand_word for what is deliberately left alone.
+    text = brand_word.sub(brand_name, text)
     # ...except the lowercase visual wordmark in the Flow / Playground headers,
     # which is the only lowercase occurrence rendered as a brand name.
     text = re.sub(r"(className:.font-semibold text-sm.,children:.)openalgo(.)",
@@ -292,6 +302,9 @@ c=`OpenAlgo Charts`;d=`/images/openalgo-glyph.svg`;
 e=(0,q.jsx)(`span`,{className:`font-semibold text-sm`,children:`openalgo`});
 f=(0,k.jsx)(`code`,{className:`bg-muted px-1 rounded`,children:`openalgo`});
 g=`OPENALGO_API_KEY`;h=localStorage.getItem(`openalgo_theme`);
+import{n as Ae}from"./OpenAlgoChart-mu29D_Fk.js";m={OpenAlgoDataFeed:()=>Ju};
+dl=`https://github.com/marketcalls/OpenAlgo-Excel/releases/download/v1/OpenAlgoSetup.exe`;
+q=`xattr -dr com.apple.quarantine "/Applications/OpenAlgo Desktop.app"`;n={name:`OpenAlgo Desktop`};
 EOF
     gzip -9 -k "$tmp/frontend/dist/assets/Misc-def456.js"
     printf 'print("Starting OpenAlgo...")\n_t = f" OpenAlgo v{_ver} "\n_sl = "Your Personal Algo Trading Platform"\n' > "$tmp/app.py"
@@ -335,6 +348,11 @@ EOF
     check_absent "SDK package name preserved"       "rounded\`,children:\`Simplifyed\`" "$misc"
     check        "SDK package name still openalgo"  "rounded\`,children:\`openalgo\`" "$misc"
     check        "env var preserved"                "OPENALGO_API_KEY" "$misc"
+    check        "chunk filename import preserved"  "./OpenAlgoChart-mu29D_Fk.js" "$misc"
+    check        "export identifier preserved"      "OpenAlgoDataFeed:" "$misc"
+    check        "download URL preserved"           "OpenAlgo-Excel/releases/download/v1/OpenAlgoSetup.exe" "$misc"
+    check        "app path preserved"               "/Applications/OpenAlgo Desktop.app" "$misc"
+    check        "OpenAlgo Desktop kept"            "name:\`OpenAlgo Desktop\`" "$misc"
     check        "storage key preserved"            "openalgo_theme" "$misc"
     check        "home wordmark is text, rebranded" "children:\`Simplifyed\`" "$home"
     check        "OpenAlgo MCP kept"                "\`OpenAlgo MCP\`" "$home"
