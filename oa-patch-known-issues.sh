@@ -281,6 +281,7 @@ main() {
         [ "$found" -eq 0 ] && echo -e "${YELLOW}⚠ No instances found under $BASE_DIR${NC}"
     fi
 
+    # oa-auto-update.sh reads this line: it restarts the instance only when Patched > 0
     echo -e "${BLUE}Patched: $PATCHED  Skipped: $SKIPPED  Failed: $FAILED${NC}"
     [ "$FAILED" -gt 0 ] && exit 1
     exit 0

@@ -152,9 +152,8 @@ reapply_patches() {
     stamp=$(mktemp)
     # Captured, not piped into grep -q: under pipefail an early grep exit fails the pipe
     out=$(bash "$SCRIPT_DIR/oa-patch-known-issues.sh" "$dir" 2>&1)
-    grep -q 'Failed: [1-9]' <<< "$out" && printf '%s\n' "$out"
-    if ! grep -q 'Patched: [1-9]' <<< "$out"; then rm -f "$stamp"; return 0; fi
-    grep -q 'Failed: [1-9]' <<< "$out" || printf '%s\n' "$out"
+    grep -qE '(Patched|Failed): [1-9]' <<< "$out" && printf '%s\n' "$out"
+    grep -q 'Patched: [1-9]' <<< "$out" || { rm -f "$stamp"; return 0; }
 
     domain=$(grep -E '^DOMAIN *=' "$dir/.env" 2>/dev/null | head -1 | cut -d= -f2- | tr -d "' \"\r")
     svc="openalgo-${domain//./-}"; [ -n "$domain" ] || svc="$inst"
