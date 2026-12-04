@@ -139,10 +139,11 @@ The first update of an older server also, each with its own checks:
   sandbox and Historify databases back their own files (earlier installs
   pointed them at the main `openalgo<N>.db`).
 
-Every update first backs up `.env`, the databases and the current code
-version to `/tmp/openalgo_backup_<instance>_<time>` (the latest one per
-instance) and prints the exact `oa rollback` command. `/tmp` is cleared on
-reboot - for a copy that lasts, run `sudo oa backup all quick` first.
+Every update stops the instance, then backs up `.env`, the databases and the
+current code version to `/var/backups/openalgo/pre-update/openalgo_backup_<instance>_<time>`
+(the latest one per instance, kept across reboots) and prints the exact
+`oa rollback` command. If the backup cannot be written in full (e.g. the disk
+is short of space), that instance is started again and not updated.
 The copy leaves out Historify's DuckDB (re-downloadable market data, often
 GBs); a rollback leaves that file as it is.
 

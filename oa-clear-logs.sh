@@ -355,10 +355,11 @@ if ls /tmp/update_*.log 2>/dev/null | wc -l | grep -qv '^[012]$'; then
   run "ls -t /tmp/update_*.log 2>/dev/null | tail -n +3 | xargs rm -f 2>/dev/null || true"
 fi
 
-# Pre-update safety backups in /tmp: keep only the most recent per instance, delete older ones
-for inst_bk in $(find /tmp -maxdepth 1 -type d -name "openalgo_backup_openalgo*" 2>/dev/null | sed 's/_[0-9]*_[0-9]*$//' | sort -u); do
+# Pre-update safety backups (oa-update.sh keeps them in /var/backups/openalgo/pre-update;
+# older versions used /tmp): keep only the most recent per instance, delete older ones
+for inst_bk in $(find /tmp /var/backups/openalgo/pre-update -maxdepth 1 -type d -name "openalgo_backup_openalgo*" 2>/dev/null | sed 's/_[0-9]*_[0-9]*$//' | sort -u); do
   prefix=$(basename "$inst_bk")
-  old_bks=$(ls -dt /tmp/${prefix}_* 2>/dev/null | tail -n +2)
+  old_bks=$(ls -dt /tmp/${prefix}_* /var/backups/openalgo/pre-update/${prefix}_* 2>/dev/null | tail -n +2)
   if [[ -n "$old_bks" ]]; then
     run "rm -rf $old_bks"
   fi

@@ -14,6 +14,7 @@ suite_unit() {
     unit_auto_update_self_test "$repo_root"
     unit_repair_self_test "$repo_root"
     unit_server_extras_self_test "$repo_root"
+    unit_update_self_test "$repo_root"
     unit_multi_install_brokers "$repo_root"
     unit_health_check_exit_codes "$repo_root"
     unit_update_env_version "$repo_root"
@@ -170,6 +171,19 @@ unit_server_extras_self_test() {
         test_pass "server-extras --self-test: exited 0"
     else
         test_fail "server-extras --self-test: exit $rc — $(echo "$output" | grep '✗' | tr '\n' ' ')"
+    fi
+}
+
+unit_update_self_test() {
+    local rr="$1"
+    local script="$rr/oa-update.sh"
+    test_start
+    local output rc=0
+    output=$(run_or_skip 30 "$script" --self-test) || rc=$?
+    if [[ $rc -eq 0 ]]; then
+        test_pass "update --self-test: exited 0"
+    else
+        test_fail "update --self-test: exit $rc — $(echo "$output" | grep '✗' | tr '\n' ' ')"
     fi
 }
 

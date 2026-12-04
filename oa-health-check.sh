@@ -261,9 +261,12 @@ check_recent_errors() {
     local service_name
     service_name=$(get_service_name "$instance_name")
     
-    # Get last 20 lines of journalctl
-    local error_count
-    error_count=$(sudo journalctl -u "$service_name" -n 100 2>/dev/null | grep -i "error\|exception\|traceback" | wc -l)
+    # Last 100 lines of the current run only: the previous run's shutdown
+    # (an asyncio traceback when the websocket closes) is not a problem now
+    local error_count inv match
+    inv=$(systemctl show -p InvocationID --value "$service_name" 2>/dev/null)
+    if [ -n "$inv" ]; then match="_SYSTEMD_INVOCATION_ID=$inv"; else match="--unit=$service_name"; fi
+    error_count=$(sudo journalctl "$match" -n 100 2>/dev/null | grep -ci "error\|exception\|traceback")
     
     if [ "$error_count" -eq 0 ]; then
         print_ok "No recent errors in logs"

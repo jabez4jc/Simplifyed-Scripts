@@ -260,7 +260,8 @@ repair_instance() {
         systemctl stop "$svc" 2>/dev/null
         local qdir="$dir/db/damaged-$TS" backup f copy
         mkdir -p "$qdir"
-        backup=$(ls -dt /tmp/openalgo_backup_"${inst}"_* 2>/dev/null | head -1)
+        # Newest pre-update backup (oa-update.sh; older versions kept them in /tmp)
+        backup=$(ls -dt /var/backups/openalgo/pre-update/openalgo_backup_"${inst}"_* /tmp/openalgo_backup_"${inst}"_* 2>/dev/null | head -1)
         for path in "${damaged[@]}"; do
             for f in "$path" "$path-wal" "$path-shm" "$path-journal"; do
                 [ -e "$f" ] && mv "$f" "$qdir/"

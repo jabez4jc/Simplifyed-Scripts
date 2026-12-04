@@ -14,6 +14,9 @@
 # instances one at a time through oa-update.sh. A failed update is rolled back
 # automatically (code, dependencies, .env, databases) and the rollout stops, so
 # one bad release cannot take down every instance on the server.
+# Instances already on that release get the latest branding and known-issue
+# patches instead; a newly applied patch restarts the instance, and is undone
+# (stopping the rollout) if the instance then fails oa-repair.sh.
 #
 # Usage:
 #   oa-auto-update.sh enable <instance|all> [--sundays]
@@ -134,6 +137,41 @@ instance_dirs() {
 
 instance_version() {
     grep -oE '^VERSION *= *"[^"]+"' "$1/utils/version.py" 2>/dev/null | cut -d'"' -f2
+}
+
+instance_ok() { bash "$SCRIPT_DIR/oa-repair.sh" "$1"; [ $? -ne 2 ]; }
+
+# New mitigations in oa-patch-known-issues.sh reach instances that are already
+# current here, instead of waiting for the next release. A patch changes Python
+# code, so the instance restarts - only when a patch was applied - and gets its
+# pre-patch files back if it then fails oa-repair.sh.
+# Sets PATCH_RESULT: "" (nothing new), patched, reverted or broken.
+reapply_patches() {
+    local dir="$1" inst out stamp bak file domain svc
+    inst=$(basename "$dir"); PATCH_RESULT=""
+    stamp=$(mktemp)
+    # Captured, not piped into grep -q: under pipefail an early grep exit fails the pipe
+    out=$(bash "$SCRIPT_DIR/oa-patch-known-issues.sh" "$dir" 2>&1)
+    grep -q 'Failed: [1-9]' <<< "$out" && printf '%s\n' "$out"
+    if ! grep -q 'Patched: [1-9]' <<< "$out"; then rm -f "$stamp"; return 0; fi
+    grep -q 'Failed: [1-9]' <<< "$out" || printf '%s\n' "$out"
+
+    domain=$(grep -E '^DOMAIN *=' "$dir/.env" 2>/dev/null | head -1 | cut -d= -f2- | tr -d "' \"\r")
+    svc="openalgo-${domain//./-}"; [ -n "$domain" ] || svc="$inst"
+    say "→ $inst: known-issue patch applied - restarting $svc" "$BLUE"
+    systemctl restart "$svc"
+    if instance_ok "$inst"; then PATCH_RESULT=patched; rm -f "$stamp"; return 0; fi
+
+    # run_patch leaves the pre-patch copy as <file>.oa-patch.bak. Only this
+    # run's: an older one (e.g. app.py under gthread, not patched now) is stale code.
+    say "⚠ $inst: failed after the patch - putting the pre-patch files back" "$YELLOW"
+    while IFS= read -r bak; do
+        file="${bak%.oa-patch.bak}"
+        cp "$bak" "$file" && { chown www-data:www-data "$file" 2>/dev/null || true; }
+    done < <(find "$dir" -maxdepth 2 -name '*.oa-patch.bak' -newer "$stamp")
+    rm -f "$stamp"
+    systemctl restart "$svc"
+    if instance_ok "$inst"; then PATCH_RESULT=reverted; else PATCH_RESULT=broken; fi
 }
 
 install_timer() {
@@ -374,7 +412,8 @@ $NEWEST_URL"; then
     say "Release to install: $ELIGIBLE_TAG"
 
     local sunday=0; [ "$(TZ=Asia/Kolkata date +%u)" = 7 ] && sunday=1
-    local updated=() rolled_back=() broken=() dir inst schedule sha rc backup
+    local updated=() rolled_back=() broken=() patched=() patch_reverted=() patch_broken=()
+    local dir inst schedule sha rc backup
     for dir in "$BASE_DIR"/openalgo[0-9]*; do
         [ -f "$dir/$MARKER" ] || continue
         inst=$(basename "$dir"); schedule=$(cat "$dir/$MARKER")
@@ -395,6 +434,15 @@ $NEWEST_URL"; then
                 && ! bash "$SCRIPT_DIR/oa-apply-branding.sh" "$dir" >/dev/null 2>&1; then
                 say "⚠ $inst: branding could not be re-applied (run: oa brand $inst)" "$YELLOW"
             fi
+            # Same for known-issue patches, which restart the instance (see reapply_patches)
+            if [ "$dry" -eq 0 ]; then
+                reapply_patches "$dir"
+                case "$PATCH_RESULT" in
+                    patched)  patched+=("$inst") ;;
+                    reverted) patch_reverted+=("$inst"); break ;;
+                    broken)   patch_broken+=("$inst"); break ;;
+                esac
+            fi
             continue
         fi
         if [ "$dry" -eq 1 ]; then
@@ -402,7 +450,7 @@ $NEWEST_URL"; then
         fi
 
         say "→ $inst: updating to $ELIGIBLE_TAG" "$BLUE"
-        local prev_backup; prev_backup=$(ls -dt /tmp/openalgo_backup_"${inst}"_* 2>/dev/null | head -1)
+        local prev_backup; prev_backup=$(ls -dt /var/backups/openalgo/pre-update/openalgo_backup_"${inst}"_* 2>/dev/null | head -1)
         OA_UPDATE_TAG="$ELIGIBLE_TAG" bash "$SCRIPT_DIR/oa-update.sh" "$inst"
         rc=$?
         if [ "$rc" -eq 0 ]; then
@@ -414,7 +462,7 @@ $NEWEST_URL"; then
         # from the pre-update backup, and stop - the next instances keep running
         # their current version until someone has looked at this.
         # Only this run's backup: an older one would restore stale databases.
-        backup=$(ls -dt /tmp/openalgo_backup_"${inst}"_* 2>/dev/null | head -1)
+        backup=$(ls -dt /var/backups/openalgo/pre-update/openalgo_backup_"${inst}"_* 2>/dev/null | head -1)
         if [ -z "$backup" ] || [ "$backup" = "$prev_backup" ]; then
             rolled_back+=("$inst (failed before changing anything)")
         elif bash "$SCRIPT_DIR/oa-update.sh" rollback "$backup" "$inst"; then
@@ -430,11 +478,14 @@ $NEWEST_URL"; then
     [ ${#updated[@]} -gt 0 ] && msg+="✅ Updated to $ELIGIBLE_TAG: ${updated[*]}"$'\n'
     [ ${#rolled_back[@]} -gt 0 ] && msg+="⚠️ Update failed and was rolled back: ${rolled_back[*]}. Remaining instances were not updated."$'\n'
     [ ${#broken[@]} -gt 0 ] && msg+="🚨 Update AND rollback failed: ${broken[*]} - needs attention now. Log: $LOG_FILE"$'\n'
+    [ ${#patched[@]} -gt 0 ] && msg+="🩹 Known-issue patch applied (restarted): ${patched[*]}"$'\n'
+    [ ${#patch_reverted[@]} -gt 0 ] && msg+="⚠️ A known-issue patch broke ${patch_reverted[*]} and was undone. Remaining instances were not touched."$'\n'
+    [ ${#patch_broken[@]} -gt 0 ] && msg+="🚨 Not serving after a known-issue patch AND its undo: ${patch_broken[*]} - needs attention now. Log: $LOG_FILE"$'\n'
     if [ -n "$msg" ]; then
         say "$msg"
         telegram_send "🖥 $(server_name)"$'\n'"$msg" || say "⚠ Telegram notification failed" "$YELLOW"
     fi
-    [ ${#rolled_back[@]} -eq 0 ] && [ ${#broken[@]} -eq 0 ]
+    [ ${#rolled_back[@]} -eq 0 ] && [ ${#broken[@]} -eq 0 ] && [ ${#patch_reverted[@]} -eq 0 ] && [ ${#patch_broken[@]} -eq 0 ]
 }
 
 self_test() {
@@ -461,6 +512,35 @@ EOF
     check "no soak: newest eligible"              "$(get ELIGIBLE_TAG)" "x"
     out=$(release_plan "$now" 72 <<< '[{"tag_name":"bad tag;rm","published_at":"2026-01-01T00:00:00Z"}]')
     check "unsafe tag names ignored"              "$(get ELIGIBLE_TAG)" ""
+
+    # reapply_patches with stand-in scripts: the patch script patches app.py when
+    # $t/apply exists; oa-repair.sh exits with the next code listed in $t/rcs.
+    local t restarts=0; t=$(mktemp -d)
+    local SCRIPT_DIR="$t"
+    mkdir -p "$t/i/blueprints"
+    cat > "$t/oa-patch-known-issues.sh" <<'EOF'
+d="$1"; [ -f "$d/../apply" ] || { echo "Patched: 0  Skipped: 2  Failed: 0"; exit 0; }
+cp "$d/app.py" "$d/app.py.oa-patch.bak"; echo patched > "$d/app.py"; echo "Patched: 1  Skipped: 1  Failed: 0"
+EOF
+    cat > "$t/oa-repair.sh" <<'EOF'
+f="$(dirname "$0")/rcs"; read -r rc rest < "$f"; echo "$rest" > "$f"; exit "${rc:-0}"
+EOF
+    systemctl() { restarts=$((restarts + 1)); }
+    patch_case() {  # repair exit codes, then expected result, restarts, app.py
+        echo orig > "$t/i/app.py"; rm -f "$t/i/app.py.oa-patch.bak"; echo "$1" > "$t/rcs"; restarts=0
+        reapply_patches "$t/i" >/dev/null 2>&1
+        check "$2" "$PATCH_RESULT $restarts $(cat "$t/i/app.py")" "$3"
+    }
+    patch_case "" "patch: nothing new, no restart" " 0 orig"
+    touch "$t/apply"
+    patch_case "0" "patch: applied, one restart" "patched 1 patched"
+    # A stale backup from an earlier run must not be restored
+    echo current > "$t/i/blueprints/react_app.py"; echo ancient > "$t/i/blueprints/react_app.py.oa-patch.bak"
+    touch -t 202001010000 "$t/i/blueprints/react_app.py.oa-patch.bak"
+    patch_case "2 0" "patch: failing instance gets its files back" "reverted 2 orig"
+    check "patch: stale backup left alone" "$(cat "$t/i/blueprints/react_app.py")" "current"
+    patch_case "2 2" "patch: still failing after the undo" "broken 2 orig"
+    unset -f systemctl; rm -rf "$t"
 
     [ "$fails" -eq 0 ] && { say "Self-test passed" "$GREEN"; return 0; }
     say "Self-test failed: $fails check(s)" "$RED"; return 1

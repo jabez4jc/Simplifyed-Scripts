@@ -370,52 +370,93 @@ get_git_status() {
     echo "$branch|$remote|$commit"
 }
 
-# Function to backup before update
+# Pre-update backups: what a rollback (and oa-repair) restores. On disk, not in
+# /tmp: Ubuntu 26.04 mounts /tmp as a 2 GB tmpfs, in RAM, which ~850 MB of
+# databases per instance overflowed (the copies failed half-way), and a reboot
+# emptied it. Older versions of this script used /tmp/openalgo_backup_*.
+PRE_UPDATE_DIR="/var/backups/openalgo/pre-update"
+
+# Run with the service stopped: closed databases copy consistently. Prints the
+# backup path on stdout (the caller captures it - log to stderr only). Fails,
+# leaving nothing behind, when space is short or any copy fails.
 backup_before_update() {
     local instance_name="$1"
     local instance_dir="$BASE_DIR/$instance_name"
-    
-    log_message "  Creating pre-update backup..." "$BLUE"
-    
-    # Create a quick backup of .env, .sample.env, and db
-    local backup_dir="/tmp/openalgo_backup_${instance_name}_${TIMESTAMP}"
-    # Holds .env and openalgo.db (API keys, broker tokens): root-only
-    mkdir -m 700 "$backup_dir"
+    local backup_dir="$PRE_UPDATE_DIR/openalgo_backup_${instance_name}_${TIMESTAMP}"
+    local dbs=() f need avail ok=1
 
-    if [ -f "$instance_dir/.env" ]; then
-        sudo cp "$instance_dir/.env" "$backup_dir/"
-    fi
-    
-    if [ -f "$instance_dir/.sample.env" ]; then
-        sudo cp "$instance_dir/.sample.env" "$backup_dir/"
-    fi
-    
+    log_message "  Creating pre-update backup..." "$BLUE" >&2
+    sudo mkdir -p -m 700 "$PRE_UPDATE_DIR" || return 1
+
     # Top-level DB files only: skips damaged-*/backup_before_restore_* folders
     # and Historify's DuckDB (often GBs of re-downloadable market data, which a
     # rollback then leaves as it is).
-    if [ -d "$instance_dir/db" ]; then
-        sudo mkdir -p "$backup_dir/db"
-        sudo find "$instance_dir/db" -maxdepth 1 -type f ! -name '*.duckdb*' -exec cp -p {} "$backup_dir/db/" \;
+    while IFS= read -r -d '' f; do dbs+=("$f"); done \
+        < <(sudo find "$instance_dir/db" -maxdepth 1 -type f ! -name '*.duckdb*' -print0 2>/dev/null)
+
+    need=$(sudo du -cb "$instance_dir/.env" "$instance_dir/.sample.env" "${dbs[@]}" 2>/dev/null | tail -1 | cut -f1)
+    avail=$(df -B1 --output=avail "$PRE_UPDATE_DIR" | tail -1)
+    if [ $(( ${need:-0} + 512 * 1024 * 1024 )) -gt "${avail:-0}" ]; then   # keep 512 MB free
+        log_message "❌ Not enough disk for the pre-update backup: needs $(numfmt --to=iec "${need:-0}") + 512M, $(numfmt --to=iec "${avail:-0}") free in $PRE_UPDATE_DIR" "$RED" >&2
+        return 1
     fi
 
+    # Holds .env and openalgo.db (API keys, broker tokens): root-only
+    sudo mkdir -m 700 "$backup_dir" && sudo mkdir "$backup_dir/db" || ok=0
+    for f in "$instance_dir/.env" "$instance_dir/.sample.env"; do
+        [ "$ok" = 1 ] && [ -f "$f" ] && { sudo cp -p "$f" "$backup_dir/" || ok=0; }
+    done
+    for f in "${dbs[@]}"; do
+        [ "$ok" = 1 ] && { sudo cp -p "$f" "$backup_dir/db/" || ok=0; }
+    done
     # The code to return to on rollback
-    sudo git -C "$instance_dir" rev-parse HEAD 2>/dev/null | sudo tee "$backup_dir/COMMIT" > /dev/null
-
-    # Set readable permissions
-    sudo chown -R "$(whoami)" "$backup_dir"
-
-    # Keep only the most recent pre-update backup for this instance
-    local backup_glob="/tmp/openalgo_backup_${instance_name}_*"
-    local old_backups=()
-    while IFS= read -r line; do
-        old_backups+=("$line")
-    done < <(ls -dt $backup_glob 2>/dev/null | tail -n +2)
-    if [ ${#old_backups[@]} -gt 0 ]; then
-        sudo rm -rf "${old_backups[@]}" 2>/dev/null || true
+    [ "$ok" = 1 ] && sudo git -c safe.directory="$instance_dir" -C "$instance_dir" rev-parse HEAD 2>/dev/null \
+        | sudo tee "$backup_dir/COMMIT" > /dev/null
+    [ -s "$backup_dir/COMMIT" ] || ok=0
+    if [ "$ok" != 1 ]; then
+        sudo rm -rf "$backup_dir"
+        log_message "❌ Pre-update backup could not be written ($backup_dir)" "$RED" >&2
+        return 1
     fi
-    
+
+    # Keep only this backup for the instance (older ones here and in /tmp)
+    for f in "$PRE_UPDATE_DIR"/openalgo_backup_"${instance_name}"_* /tmp/openalgo_backup_"${instance_name}"_*; do
+        [ -d "$f" ] && [ "$f" != "$backup_dir" ] && sudo rm -rf "$f"
+    done
+
     echo "$backup_dir"
 }
+
+# The new .sample.env, with every key the old .env sets replaced by the old
+# line VERBATIM (secrets may hold any character - the earlier per-key re.sub
+# read backslashes in them as escapes), then the old keys the sample lacks
+# (DOMAIN, custom ones). Version and Historify path keys track the sample.
+# Written to a 600 temp file and renamed: never a half-written .env.
+# Args: sample old out.
+ENV_REBUILD='
+import os, re, sys
+sample, old, out = sys.argv[1:4]
+skip = {"ENV_CONFIG_VERSION", "HISTORIFY_DATABASE_URL", "HISTORICAL_DATABASE_URL",
+        "HISTORIFY_DB_URL", "HISTORIFY_DB_PATH", "HISTORIFY_DUCKDB_PATH"}
+key = re.compile(r"^([A-Z_][A-Z0-9_]*)[ \t]*=")
+def read(path):
+    with open(path, encoding="utf-8", errors="surrogateescape") as f:
+        return f.read().splitlines()
+new = read(sample)
+sample_keys = {m.group(1) for m in map(key.match, new) if m}
+kept = {}
+for line in read(old):
+    m = key.match(line)
+    if m and m.group(1) not in skip:
+        kept[m.group(1)] = line          # a later line wins, as for the app
+lines = [kept.get(m.group(1), l) if m else l for l, m in ((l, key.match(l)) for l in new)]
+lines += [l for k, l in kept.items() if k not in sample_keys]
+tmp = out + ".new"
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as f:
+    f.write("\n".join(lines) + "\n")
+os.replace(tmp, out)
+'
 
 # Refresh .env from .sample.env and overlay values from backup (skip ENV_CONFIG_VERSION)
 refresh_env_from_sample() {
@@ -443,48 +484,12 @@ refresh_env_from_sample() {
         return 0
     fi
 
-    local temp_env
-    temp_env=$(mktemp)
-    sudo cp "$sample_env" "$temp_env"
-
-    # Overlay all values from old .env except selected keys that should track defaults
-    local skip_keys=(
-        "ENV_CONFIG_VERSION"
-        "HISTORIFY_DATABASE_URL"
-        "HISTORICAL_DATABASE_URL"
-        "HISTORIFY_DB_URL"
-        "HISTORIFY_DB_PATH"
-        "HISTORIFY_DUCKDB_PATH"
-    )
-
-    sudo grep -E "^[A-Z_][A-Z_0-9]* *=" "$old_env" | while IFS='=' read -r key value; do
-        key="${key// /}"   # strip spaces (env format is KEY = 'value')
-        for skip_key in "${skip_keys[@]}"; do
-            if [ "$key" = "$skip_key" ]; then
-                continue 2
-            fi
-        done
-        if sudo grep -qE "^${key} *=" "$temp_env"; then
-            # Use python3 to safely replace the line (avoids sed special-char issues in value)
-            sudo python3 -c "
-import sys, re
-key, value, path = sys.argv[1], sys.argv[2], sys.argv[3]
-with open(path, 'r') as f:
-    content = f.read()
-replacement = key + ' =' + value
-content = re.sub(r'^' + re.escape(key) + r' *=.*', replacement, content, flags=re.MULTILINE)
-with open(path, 'w') as f:
-    f.write(content)
-" "$key" "$value" "$temp_env"
-        else
-            echo "${key} =${value}" | sudo tee -a "$temp_env" > /dev/null
-        fi
-    done
-
-    sudo cp "$temp_env" "$env_file"
+    if ! sudo python3 -c "$ENV_REBUILD" "$sample_env" "$old_env" "$env_file"; then
+        log_message "⚠ .env could not be rebuilt from .sample.env - current .env kept" "$YELLOW"
+        return 0
+    fi
     sudo chown www-data:www-data "$env_file"
     sudo chmod 600 "$env_file"
-    rm -f "$temp_env"
 
     log_message "    ✓ .env refreshed from .sample.env and updated from backup" "$GREEN"
     return 0
@@ -527,15 +532,11 @@ sync_env_version() {
 ensure_historify_db() {
     local instance_dir="$1"
     local env_file="$instance_dir/.env"
-    local key=""
     local value=""
 
     for candidate in HISTORIFY_DATABASE_URL HISTORICAL_DATABASE_URL HISTORIFY_DB_URL HISTORIFY_DB_PATH HISTORIFY_DUCKDB_PATH; do
         value=$(sudo grep -E "^${candidate} *=" "$env_file" | head -1 | cut -d'=' -f2- | tr -d "' \"\\r")
-        if [ -n "$value" ]; then
-            key="$candidate"
-            break
-        fi
+        [ -n "$value" ] && break
     done
 
     if [ -z "$value" ]; then
@@ -665,9 +666,6 @@ update_instance() {
         return 1
     fi
     
-    # Create backup
-    local backup_dir; backup_dir=$(backup_before_update "$instance_name")
-    check_status "Failed to create backup" || return 1
     local env_file="$instance_dir/.env"
 
     # Ensure uv is available
@@ -684,6 +682,15 @@ update_instance() {
         
         # Wait for service to stop
         sleep 2
+    fi
+
+    # Backup after the stop, so the databases are closed and copy consistently.
+    # No backup, no update: a rollback must have something whole to restore.
+    local backup_dir
+    if ! backup_dir=$(backup_before_update "$instance_name"); then
+        log_message "❌ $instance_name not updated (no pre-update backup)" "$RED"
+        [ "$was_running" = true ] && sudo systemctl start "$service_name"
+        return 1
     fi
     
     # Fetch latest changes
@@ -1137,8 +1144,35 @@ rollback_instance() {
     return 0
 }
 
+# The .env rebuild (ENV_REBUILD) against a known sample/old pair
+self_test() {
+    local t got want fails=0
+    t=$(mktemp -d); trap 'rm -rf "$t"' RETURN
+    printf '%s\n' "# OpenAlgo" "ENV_CONFIG_VERSION = '2.0'" "BROKER_API_KEY = 'YOUR_KEY'" "FLASK_PORT='5000'" \
+        "NEW_SETTING = 'on'" "HISTORIFY_DATABASE_URL = 'db/historify.duckdb'" > "$t/sample"
+    printf '%s\n' "ENV_CONFIG_VERSION = '1.0'" "BROKER_API_KEY = 'a\\1b\\g<0>c&\$x'  # note" "FLASK_PORT='5002'" \
+        "HISTORIFY_DATABASE_URL = 'db/old.duckdb'" "DOMAIN=x.example.com" "OPENALGO_WORKER_CLASS = 'gthread'" > "$t/old"
+    want=$(printf '%s\n' "# OpenAlgo" "ENV_CONFIG_VERSION = '2.0'" "BROKER_API_KEY = 'a\\1b\\g<0>c&\$x'  # note" "FLASK_PORT='5002'" \
+        "NEW_SETTING = 'on'" "HISTORIFY_DATABASE_URL = 'db/historify.duckdb'" "DOMAIN=x.example.com" "OPENALGO_WORKER_CLASS = 'gthread'")
+    python3 -c "$ENV_REBUILD" "$t/sample" "$t/old" "$t/out"
+    got=$(cat "$t/out")
+    if [ "$got" = "$want" ]; then
+        echo -e "${GREEN}  ✓ .env rebuild: sample order, old lines verbatim, extras kept, version/Historify follow the sample${NC}"
+    else
+        echo -e "${RED}  ✗ .env rebuild:${NC}"; diff <(echo "$want") <(echo "$got"); fails=1
+    fi
+    if [ "$(python3 -c 'import os,sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777))' "$t/out")" = 0o600 ] && [ ! -e "$t/out.new" ]; then
+        echo -e "${GREEN}  ✓ .env written 600, no temp file left${NC}"
+    else
+        echo -e "${RED}  ✗ .env mode or temp file${NC}"; fails=1
+    fi
+    [ "$fails" -eq 0 ] && { echo -e "${GREEN}Self-test passed${NC}"; return 0; }
+    echo -e "${RED}Self-test failed${NC}"; return 1
+}
+
 # Main execution
 main() {
+    if [ "${1:-}" = "--self-test" ]; then self_test; return $?; fi
     echo -e "${BLUE}"
     echo "  ██████╗ ██████╗ ███████╗███╗   ██╗ █████╗ ██╗      ██████╗  ██████╗ "
     echo " ██╔═══██╗██╔══██╗██╔════╝████╗  ██║██╔══██╗██║     ██╔════╝ ██╔═══██╗"
