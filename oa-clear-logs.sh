@@ -328,21 +328,12 @@ fi
 ########################################
 # 7) Python/pip/uv caches
 ########################################
-# Root pip/uv cache
-[[ -d /root/.cache/pip ]] && { say "  Clearing /root/.cache/pip..."; rm -rf /root/.cache/pip; }
-[[ -d /root/.cache/uv  ]] && { say "  Clearing /root/.cache/uv ($(du -sh /root/.cache/uv 2>/dev/null | cut -f1))..."; rm -rf /root/.cache/uv; }
-
-if [[ -d /home ]]; then
-  for u in /home/*; do
-    [[ -d "$u" ]] || continue
-    [[ -d "$u/.cache/pip" ]] && rm -rf "$u/.cache/pip"
-    [[ -d "$u/.cache/uv"  ]] && rm -rf "$u/.cache/uv"
-  done
-fi
-
-# www-data pip/uv cache
-[[ -d /var/www/.cache/pip ]] && rm -rf /var/www/.cache/pip
-[[ -d /var/www/.cache/uv  ]] && rm -rf /var/www/.cache/uv
+# root, /home users and www-data. Through run() so --dry-run only reports them.
+for cache in /root/.cache/{pip,uv} /home/*/.cache/{pip,uv} /var/www/.cache/{pip,uv}; do
+  if [[ -d "$cache" ]]; then
+    run "rm -rf '$cache'"
+  fi
+done
 
 ########################################
 # 7b) Per-instance cleanup
