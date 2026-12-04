@@ -263,7 +263,11 @@ enable it on a server with crypto instances. Change the time with
 
 Installed as a daily 03:10 timer by the dashboard setup. Run by hand:
 `sudo ./oa-clear-logs.sh --dry-run` to preview, `--instance NAME`, `--yes`
-(see `--help` for the retention options).
+(see `--help` for the retention options). It also keeps each instance's `health.db` small: OpenAlgo deletes
+old health metrics only when it starts and never gives the space back, so the
+file grew to ~750 MB (and without limit on an instance that is never
+restarted). The cleanup deletes rows older than `HEALTH_RETENTION_DAYS`
+(default 7) and compacts the file, live, without a restart.
 
 ### Factory reset and stale sessions
 

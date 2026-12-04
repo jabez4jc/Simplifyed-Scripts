@@ -328,14 +328,12 @@ unit_clear_logs_dry_run() {
     local rr="$1"
     local script="$rr/oa-clear-logs.sh"
     test_start
-    if [[ ! -f "$script" ]]; then
-        test_skip "oa-clear-logs.sh not found"
-        return
-    fi
-    if grep -q 'dry.run\|dry-run\|DRY_RUN\|APPLY=0\|APPLY=1' "$script" 2>/dev/null; then
-        test_pass "clear-logs: supports dry-run mode"
+    local output rc=0
+    output=$(run_or_skip 30 "$script" --self-test) || rc=$?
+    if [[ $rc -eq 0 ]]; then
+        test_pass "clear-logs --self-test (health.db cleanup): exited 0"
     else
-        test_fail "clear-logs: missing dry-run support"
+        test_fail "clear-logs --self-test exited $rc: $(echo "$output" | grep '✗' | head -3)"
     fi
 }
 

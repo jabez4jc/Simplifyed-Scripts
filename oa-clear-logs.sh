@@ -80,6 +80,113 @@ is_open() {
   return 1
 }
 
+# health.db: OpenAlgo samples health metrics every 10 s (~4 KB a row, ~38 MB a
+# day), deletes rows older than HEALTH_RETENTION_DAYS only when the app starts,
+# and never VACUUMs. So the file never shrinks, and an instance that runs for
+# weeks (crypto) grows without limit. This applies upstream's own retention,
+# then VACUUMs when at least a quarter of the file (and argv[3] bytes) is free.
+# Live and safe: deletes in batches of 5000 so the app's writes (5 s busy
+# timeout) never wait long; alerts are kept, as upstream does.
+# argv: instance dir, apply (1) or report only (0), minimum free bytes to VACUUM.
+HEALTH_DB_PY=$(cat <<'PY'
+import os, re, shutil, sqlite3, sys
+from pathlib import Path
+inst, apply, min_free = sys.argv[1], sys.argv[2] == "1", int(sys.argv[3])
+env = {}
+try:
+    with open(os.path.join(inst, ".env"), encoding="utf-8") as f:
+        for line in f:
+            m = re.match(r"\s*(HEALTH_DATABASE_URL|HEALTH_RETENTION_DAYS)\s*=\s*['\"]?([^'\"#\s]*)", line)
+            if m:
+                env[m.group(1)] = m.group(2)
+except OSError:
+    pass
+url = env.get("HEALTH_DATABASE_URL") or "sqlite:///db/health.db"
+if not url.startswith("sqlite:///"):
+    sys.exit(0)                       # not SQLite: not ours to clean
+db = os.path.join(inst, url[len("sqlite:///"):])
+if not os.path.isfile(db):
+    sys.exit(0)
+d = env.get("HEALTH_RETENTION_DAYS", "")
+days = int(d) if d.isdigit() and int(d) > 0 else 7
+mb = lambda b: f"{b / 1048576:.0f} MB"
+con = sqlite3.connect(Path(db).absolute().as_uri() + ("?mode=rw" if apply else "?mode=ro"),
+                      uri=True, timeout=30, isolation_level=None)
+if not con.execute("select 1 from sqlite_master where type='table' and name='health_metrics'").fetchone():
+    sys.exit(0)
+page = con.execute("pragma page_size").fetchone()[0]
+size = page * con.execute("pragma page_count").fetchone()[0]
+old = "timestamp < datetime('now', ?)"
+cutoff = f"-{days} days"
+if not apply:
+    n = con.execute(f"select count(*) from health_metrics where {old}", (cutoff,)).fetchone()[0]
+    free = page * con.execute("pragma freelist_count").fetchone()[0]
+    print(f"{db}: {mb(size)}, {mb(free)} free; would delete {n} rows older than {days} days")
+    sys.exit(0)
+deleted = 0
+while True:
+    n = con.execute(f"delete from health_metrics where rowid in "
+                    f"(select rowid from health_metrics where {old} limit 5000)", (cutoff,)).rowcount
+    deleted += n
+    if n < 5000:
+        break
+free = page * con.execute("pragma freelist_count").fetchone()[0]
+msg = []
+if deleted:
+    msg.append(f"deleted {deleted} rows older than {days} days")
+if free >= max(min_free, size // 4):
+    # VACUUM writes a temp copy, then the WAL: about twice the live data
+    if shutil.disk_usage(os.path.dirname(os.path.abspath(db))).free < 2 * (size - free) + (256 << 20):
+        msg.append(f"{mb(free)} free in the file, not vacuumed: too little disk space")
+    else:
+        con.execute("vacuum")
+        con.execute("pragma wal_checkpoint(TRUNCATE)")
+        msg.append(f"{mb(size)} -> {mb(page * con.execute('pragma page_count').fetchone()[0])}")
+if msg:
+    print(f"{db}: " + "; ".join(msg))
+PY
+)
+
+self_test() {
+  set +e   # checks below report failures themselves
+  local tmp fails=0 out
+  tmp=$(mktemp -d); trap 'rm -rf "$tmp"' RETURN
+  expect() { if [[ "$2" == "$3" ]]; then echo "  ✓ $1"; else echo "  ✗ $1: got [$2], want [$3]"; fails=$((fails + 1)); fi; }
+  hpy() { python3 -I -c "$1" "$tmp/db/h.db"; }
+  mkdir -p "$tmp/db"
+  printf "%s\n" "HEALTH_DATABASE_URL = 'sqlite:///db/h.db'    # comment" "HEALTH_RETENTION_DAYS='3'" > "$tmp/.env"
+  hpy "import sqlite3, sys
+c = sqlite3.connect(sys.argv[1], isolation_level=None); c.execute('pragma journal_mode=wal')
+c.execute('create table health_metrics (id INTEGER NOT NULL, timestamp DATETIME, d TEXT, PRIMARY KEY (id))')
+c.execute('create table health_alerts (id INTEGER PRIMARY KEY, timestamp DATETIME)')
+c.execute(\"insert into health_alerts (timestamp) values (datetime('now', '-30 days'))\")
+for age, n in (('-10 days', 6000), ('-1 days', 50)):
+    c.executemany(\"insert into health_metrics (timestamp, d) values (datetime('now', ?), ?)\", [(age, 'x' * 4000)] * n)"
+  rows() { hpy "import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); print(c.execute('select count(*) from health_metrics').fetchone()[0], c.execute('select count(*) from health_alerts').fetchone()[0])"; }
+  size() { python3 -c 'import os, sys; print(os.path.getsize(sys.argv[1]))' "$tmp/db/h.db"; }
+  local before; before=$(size)
+
+  out=$(python3 -I -c "$HEALTH_DB_PY" "$tmp" 0 0)
+  expect "report only: counts old rows" "${out##*; }" "would delete 6000 rows older than 3 days"
+  expect "report only: nothing deleted" "$(rows)" "6050 1"
+
+  out=$(python3 -I -c "$HEALTH_DB_PY" "$tmp" 1 0)
+  expect "apply: old rows gone, alerts kept" "$(rows)" "50 1"
+  expect "apply: deleted in batches, vacuumed" "$([[ "$out" == *"deleted 6000 rows older than 3 days; "*" MB -> "*" MB" ]] && echo y)" "y"
+  expect "apply: file shrank" "$( (( $(size) < before / 10 )) && echo y)" "y"
+
+  out=$(python3 -I -c "$HEALTH_DB_PY" "$tmp" 1 0)
+  expect "second run does nothing" "$out" ""
+
+  printf "%s\n" "HEALTH_DATABASE_URL = 'postgresql://u@h/db'" > "$tmp/.env"
+  out=$(python3 -I -c "$HEALTH_DB_PY" "$tmp" 1 0); expect "non-SQLite URL skipped" "$?|$out" "0|"
+  rm -f "$tmp/.env"
+  out=$(python3 -I -c "$HEALTH_DB_PY" "$tmp" 1 0); expect "no .env and no db/health.db: skipped" "$?|$out" "0|"
+
+  [[ "$fails" -eq 0 ]] && { echo "Self-test passed"; return 0; }
+  echo "Self-test failed: $fails check(s)"; return 1
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --apply) APPLY=1; shift ;;
@@ -95,6 +202,7 @@ while [[ $# -gt 0 ]]; do
     --install-timer) INSTALL_TIMER=1; shift ;;
     --no-apt) DO_APT=0; shift ;;
     --no-docker) DO_DOCKER=0; shift ;;
+    --self-test) self_test; exit $? ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1"; usage; exit 1 ;;
   esac
@@ -344,6 +452,15 @@ for inst in "${INSTANCES[@]}"; do
 
   # __pycache__ directories (compiled .pyc files - safe to delete, rebuilt on next start)
   run "find '$inst_dir' -type d -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true"
+
+  # health.db (see HEALTH_DB_PY). As www-data, so SQLite never leaves root-owned
+  # -wal/-shm files ("attempt to write a readonly database"). Never fatal.
+  if out=$(sudo -u www-data python3 -I -c "$HEALTH_DB_PY" "$inst_dir" "$APPLY" $((64 << 20)) 2>&1); then
+    [[ -n "$out" ]] && { log "health.db: $out"; say "health.db: $out"; }
+  else
+    log "WARN: health.db cleanup failed for $inst: ${out##*$'\n'}"
+    say "⚠ health.db cleanup failed for $inst: ${out##*$'\n'}"
+  fi
 
   # Never delete SQLite -wal/-shm files. The instances keep them open, and a WAL holds committed
   # writes not yet copied into the .db - deleting it loses data and makes later connections fail
