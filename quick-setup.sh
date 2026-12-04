@@ -661,6 +661,16 @@ sudo ufw --force enable > /dev/null 2>&1
 
 log_message "✅ Firewall configured successfully" "$GREEN"
 
+# Google Chrome (Telegram /chart) and fail2ban (SSH logins), once per server.
+# Same script as multi-install.sh and `oa update`; never fails the setup.
+EXTRAS_SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/oa-server-extras.sh"
+if [ -f "$EXTRAS_SCRIPT" ]; then
+    log_message "\n🧩 Server extras (Chrome for Telegram /chart, fail2ban)..." "$BLUE"
+    sudo bash "$EXTRAS_SCRIPT"
+else
+    log_message "\n⚠ oa-server-extras.sh not found - Chrome and fail2ban NOT set up" "$YELLOW"
+fi
+
 # Final Nginx reload
 log_message "\n🔄 Reloading Nginx..." "$BLUE"
 sudo systemctl reload nginx

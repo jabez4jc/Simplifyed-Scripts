@@ -167,7 +167,7 @@ Manager call them directly).
 | `oa-uninstaller.sh` | `oa remove [INSTANCE] [--yes]` | Remove instances (service, files, nginx, certificate) - a verified full backup is taken first, and nothing is deleted without it. Also `POST /api/delete-instance` |
 | `oa-apply-branding.sh` | `oa brand` | Simplifyed branding (applied automatically) |
 | `oa-patch-known-issues.sh` | automatic | Mitigations for known upstream bugs |
-| `oa-server-extras.sh` | automatic (install, `oa update`) | Google Chrome for Telegram `/chart`, fail2ban for SSH; skipped when present, never restarts an instance |
+| `oa-server-extras.sh` | automatic (installers, `oa update`) | Google Chrome for Telegram `/chart`, fail2ban for SSH; skipped when present, never restarts an instance |
 | `oa-configure-swap.sh` | `oa swap [GB]` | Swap of any size (1-512 GB) |
 | `update_swap_2gb.sh` | directly | Fixed 4 GB swap (the name is historical) |
 | `setup-daily-restart.sh` | `oa daily-restart` | Opt-in 8 AM IST restart of all instances |
