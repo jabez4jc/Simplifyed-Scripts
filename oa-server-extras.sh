@@ -146,14 +146,16 @@ self_test() {
     got=$(fail2ban_jail "127.0.0.1/8 ::1" "" | tail -1)
     expect "jail without backend" "$got" "ignoreip = 127.0.0.1/8 ::1"
 
-    # Browser: Ubuntu's snap stub is refused, a real binary is used
-    mkdir -p "$tmp/snap" "$tmp/real" "$tmp/opt"
+    # Browser: Ubuntu's snap stub is refused, a real binary is used. PATH holds
+    # only these and the tools the lookup needs, never the host's own browser.
+    mkdir -p "$tmp/snap" "$tmp/real" "$tmp/opt" "$tmp/bin"
+    for c in readlink head grep basename; do ln -s "$(command -v "$c")" "$tmp/bin/$c"; done
     printf '#!/bin/sh\nexec /snap/bin/chromium "$@"\n' > "$tmp/snap/chromium-browser"
     printf 'ELF' > "$tmp/opt/chrome"; ln -s "$tmp/opt/chrome" "$tmp/real/google-chrome"
     chmod +x "$tmp/snap/chromium-browser" "$tmp/opt/chrome"
-    got=$(PATH="$tmp/snap:/usr/bin:/bin" chart_browser_path) || got="refused"
+    got=$(PATH="$tmp/snap:$tmp/bin" chart_browser_path) || got="refused"
     expect "snap chromium stub refused" "$got" "refused"
-    got=$(PATH="$tmp/real:$tmp/snap:/usr/bin:/bin" chart_browser_path)
+    got=$(PATH="$tmp/real:$tmp/snap:$tmp/bin" chart_browser_path)
     expect "real Chrome used" "$got" "$(cd "$tmp/opt" && pwd -P)/chrome"
 
     [ "$fails" -eq 0 ] && { say "Self-test passed" "$GREEN"; return 0; }

@@ -157,6 +157,12 @@ reapply_patches() {
 
     domain=$(grep -E '^DOMAIN *=' "$dir/.env" 2>/dev/null | head -1 | cut -d= -f2- | tr -d "' \"\r")
     svc="openalgo-${domain//./-}"; [ -n "$domain" ] || svc="$inst"
+    # Someone stopped it (a paused crypto instance): it stays stopped, as in
+    # oa-update.sh - oa-repair.sh would start it. The patch applies when it starts.
+    if ! systemctl is-active --quiet "$svc"; then
+        say "· $inst: $svc is stopped - left stopped; the patch applies when it is started"
+        rm -f "$stamp"; return 0
+    fi
     say "→ $inst: known-issue patch applied - restarting $svc" "$BLUE"
     systemctl restart "$svc"
     if instance_ok "$inst"; then PATCH_RESULT=patched; rm -f "$stamp"; return 0; fi
@@ -524,7 +530,7 @@ EOF
     cat > "$t/oa-repair.sh" <<'EOF'
 f="$(dirname "$0")/rcs"; read -r rc rest < "$f"; echo "$rest" > "$f"; exit "${rc:-0}"
 EOF
-    systemctl() { restarts=$((restarts + 1)); }
+    systemctl() { [ "$1" = is-active ] && return "${stopped:-0}"; restarts=$((restarts + 1)); }
     patch_case() {  # repair exit codes, then expected result, restarts, app.py
         echo orig > "$t/i/app.py"; rm -f "$t/i/app.py.oa-patch.bak"; echo "$1" > "$t/rcs"; restarts=0
         reapply_patches "$t/i" >/dev/null 2>&1
@@ -533,6 +539,9 @@ EOF
     patch_case "" "patch: nothing new, no restart" " 0 orig"
     touch "$t/apply"
     patch_case "0" "patch: applied, one restart" "patched 1 patched"
+    local stopped=3
+    patch_case "" "patch: stopped instance patched, left stopped" " 0 patched"
+    stopped=0
     # A stale backup from an earlier run must not be restored
     echo current > "$t/i/blueprints/react_app.py"; echo ancient > "$t/i/blueprints/react_app.py.oa-patch.bak"
     touch -t 202001010000 "$t/i/blueprints/react_app.py.oa-patch.bak"
