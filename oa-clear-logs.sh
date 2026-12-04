@@ -476,7 +476,8 @@ fi
 # older versions used /tmp): keep only the most recent per instance, delete older ones
 for inst_bk in $(find /tmp /var/backups/openalgo/pre-update -maxdepth 1 -type d -name "openalgo_backup_openalgo*" 2>/dev/null | sed 's/_[0-9]*_[0-9]*$//' | sort -u); do
   prefix=$(basename "$inst_bk")
-  old_bks=$(ls -dt /tmp/${prefix}_* /var/backups/openalgo/pre-update/${prefix}_* 2>/dev/null | tail -n +2)
+  # ls exits 2 when one of the two globs matches nothing; under pipefail that would end the script
+  old_bks=$(ls -dt /tmp/${prefix}_* /var/backups/openalgo/pre-update/${prefix}_* 2>/dev/null | tail -n +2 || true)
   if [[ -n "$old_bks" ]]; then
     run "rm -rf $old_bks"
   fi
