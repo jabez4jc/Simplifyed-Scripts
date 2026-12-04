@@ -127,10 +127,14 @@ if fixed:
     print(", ".join(fixed))
 '
 
-# Prints db/*.db|*.duckdb files nothing points at (instance dir). In use = every
-# DB key in .env, plus OpenAlgo's built-in default for each one .env leaves out.
+# Prints OpenAlgo's default DB files that nothing points at any more (instance
+# dir), e.g. db/openalgo.db next to an .env that names db/openalgo2.db. In use =
+# every DB key in .env, plus the default for each one .env leaves out. Only
+# these default names are candidates: upstream adds databases at fixed paths
+# (db/agent.db holds the AI agent sessions and MCP connectors), so an unknown
+# file in db/ is never an orphan.
 ORPHANS='
-import glob, os, re, sys
+import os, re, sys
 inst = sys.argv[1]
 defaults = {"DATABASE_URL": "db/openalgo.db", "LATENCY_DATABASE_URL": "db/latency.db",
             "LOGS_DATABASE_URL": "db/logs.db", "HEALTH_DATABASE_URL": "db/health.db",
@@ -150,9 +154,9 @@ def resolve(v):
         v = v[len("sqlite:///"):]
     return os.path.realpath(v if os.path.isabs(v) else os.path.join(inst, v))
 used = {resolve(v) for v in used if v}
-for p in sorted(glob.glob(os.path.join(inst, "db", "*.db")) + glob.glob(os.path.join(inst, "db", "*.duckdb"))):
-    if os.path.realpath(p) not in used:
-        print(p)
+for d in sorted(set(defaults.values())):
+    if resolve(d) not in used and os.path.isfile(os.path.join(inst, d)):
+        print(os.path.join(inst, d))
 '
 
 check_dbs() {  # python, then dir or files
@@ -374,10 +378,11 @@ PY
         && [ -z "$(python3 -c "$ENVFIX" "$t/bad.env" "$t/sample.env")" ]; then
         say "  ✓ .env shared-DB paths reset, others kept, second run no-op" "$GREEN"
     else say "  ✗ .env fix: got '$got'; $(cat "$t/bad.env")" "$RED"; fails=$((fails + 1)); fi
-    # Orphans: stray openalgo.db goes; named, defaulted (sandbox/historify) and
-    # .env-pointed files stay. Without DATABASE_URL nothing is reported.
+    # Orphans: stray openalgo.db goes; named, defaulted (sandbox/historify),
+    # .env-pointed and unknown (agent.db) files stay. Without DATABASE_URL
+    # nothing is reported.
     mkdir -p "$t/o/db"
-    touch "$t"/o/db/{openalgo.db,openalgo2.db,logs2.db,sandbox.db,historify.duckdb,custom.db}
+    touch "$t"/o/db/{openalgo.db,openalgo2.db,logs2.db,sandbox.db,historify.duckdb,custom.db,agent.db,unknown.db}
     printf "DATABASE_URL = 'sqlite:///db/openalgo2.db'\nLOGS_DATABASE_URL = 'sqlite:///db/logs2.db'\nMY_DB_PATH = 'db/custom.db'\n" > "$t/o/.env"
     got=$(python3 -c "$ORPHANS" "$t/o")
     if [ "$got" = "$t/o/db/openalgo.db" ]; then say "  ✓ orphan detection: only the stray openalgo.db" "$GREEN"
