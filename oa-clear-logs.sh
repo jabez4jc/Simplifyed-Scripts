@@ -354,11 +354,9 @@ for inst in "${INSTANCES[@]}"; do
   # __pycache__ directories (compiled .pyc files - safe to delete, rebuilt on next start)
   run "find '$inst_dir' -type d -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true"
 
-  # Stale SQLite WAL/SHM files left over from crashes
-  for wal in "$inst_dir/db/"*.db-wal "$inst_dir/db/"*.db-shm "$inst_dir/"*.db-wal "$inst_dir/"*.db-shm; do
-    [[ -f "$wal" ]] || continue
-    run "rm -f '$wal' 2>/dev/null || true"
-  done
+  # Never delete SQLite -wal/-shm files. The instances keep them open, and a WAL holds committed
+  # writes not yet copied into the .db - deleting it loses data and makes later connections fail
+  # with "disk I/O error". SQLite removes them itself on a clean close.
 done
 
 # Old update log files (keep only the 2 most recent)
