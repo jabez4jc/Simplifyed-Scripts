@@ -466,6 +466,10 @@ sudo ufw allow 'Nginx Full'
 sudo ufw --force enable
 check_status "Failed to configure firewall"
 
+# Google Chrome (Telegram /chart) and fail2ban (SSH logins), once per server.
+# Never fails the install; `oa update` runs the same script on existing servers.
+bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/oa-server-extras.sh" 2>&1 | tee -a "$LOG_FILE"
+
 # Admin login for the /monitor pages and manager dashboard is handled by
 # openalgo-restart-api.py itself (session cookie + its own login page, so
 # it can be styled instead of the browser's native Basic Auth prompt).

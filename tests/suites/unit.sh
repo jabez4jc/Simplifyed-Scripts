@@ -13,6 +13,7 @@ suite_unit() {
     unit_branding_self_test "$repo_root"
     unit_auto_update_self_test "$repo_root"
     unit_repair_self_test "$repo_root"
+    unit_server_extras_self_test "$repo_root"
     unit_multi_install_brokers "$repo_root"
     unit_health_check_exit_codes "$repo_root"
     unit_update_env_version "$repo_root"
@@ -152,6 +153,23 @@ unit_repair_self_test() {
         test_pass "repair --self-test: exited 0"
     else
         test_fail "repair --self-test: exit $rc — $(echo "$output" | grep '✗' | tr '\n' ' ')"
+    fi
+}
+
+unit_server_extras_self_test() {
+    local rr="$1"
+    local script="$rr/oa-server-extras.sh"
+    test_start
+    if [[ ! -f "$script" ]]; then
+        test_skip "oa-server-extras.sh not found"
+        return
+    fi
+    local output rc=0
+    output=$(run_or_skip 30 "$script" --self-test) || rc=$?
+    if [[ $rc -eq 0 ]]; then
+        test_pass "server-extras --self-test: exited 0"
+    else
+        test_fail "server-extras --self-test: exit $rc — $(echo "$output" | grep '✗' | tr '\n' ' ')"
     fi
 }
 

@@ -4,7 +4,8 @@
 #   oa install [--no-branding] [--swap GB]   first instance(s) + swap + admin dashboard
 #   oa add [--no-branding]                   add more instances
 #   oa update [INSTANCE] [--main]            update scripts, then instances to the newest
-#                                            OpenAlgo release (--main: tip of main)
+#                                            OpenAlgo release (--main: tip of main);
+#                                            adds Chrome + fail2ban if missing
 #   oa update-scripts                        only the scripts + dashboard; no instance
 #                                            is touched (safe during market hours)
 #   oa auto-update enable INSTANCE|all [--sundays]   install releases automatically, 03:30 IST
@@ -106,6 +107,8 @@ EOF
             OA_UPDATE_TAG="$tag" run oa-update.sh "$target"
         fi
         rc=$?
+        # Chrome for Telegram /chart + fail2ban, if missing (no instance restart)
+        run oa-server-extras.sh
         # Install or refresh the admin dashboard, its service and timers (safe
         # to repeat: keeps the admin login and a closed port 8888)
         run api-manager.sh setup

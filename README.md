@@ -51,7 +51,7 @@ and adds the `oa` command - it never installs anything. See
 
 ```bash
 oa add                     # add more instances
-oa update                  # update scripts, every instance (newest OpenAlgo release) and the admin dashboard
+oa update                  # update scripts, every instance (newest OpenAlgo release), the admin dashboard, Chrome + fail2ban if missing
 oa update openalgo2        # just one instance (--main: tip of main instead of a release)
 oa update-scripts          # only the scripts + admin dashboard; no instance restarts (safe in market hours)
 oa status                  # health check of every instance
@@ -167,6 +167,7 @@ Manager call them directly).
 | `oa-uninstaller.sh` | `oa remove [INSTANCE] [--yes]` | Remove instances (service, files, nginx, certificate) - a verified full backup is taken first, and nothing is deleted without it. Also `POST /api/delete-instance` |
 | `oa-apply-branding.sh` | `oa brand` | Simplifyed branding (applied automatically) |
 | `oa-patch-known-issues.sh` | automatic | Mitigations for known upstream bugs |
+| `oa-server-extras.sh` | automatic (install, `oa update`) | Google Chrome for Telegram `/chart`, fail2ban for SSH; skipped when present, never restarts an instance |
 | `oa-configure-swap.sh` | `oa swap [GB]` | Swap of any size (1-512 GB) |
 | `update_swap_2gb.sh` | directly | Fixed 4 GB swap (the name is historical) |
 | `setup-daily-restart.sh` | `oa daily-restart` | Opt-in 8 AM IST restart of all instances |
@@ -180,7 +181,11 @@ Manager call them directly).
 
 ### Installing (`oa install` / `multi-install.sh`)
 
-Per instance: system packages, firewall, a clone of OpenAlgo in
+Once per server: system packages, firewall, Google Chrome (Telegram `/chart`
+images; Debian's chromium where Chrome has no build, never the snap, which
+the service cannot run) and fail2ban for SSH logins (5 failures in 10 minutes =
+1 hour ban; the address installing and the server are never banned).
+Per instance: a clone of OpenAlgo in
 `/var/python/openalgo-flask/openalgo<N>`, a Python venv (`uv`), the `.env`
 (unique ports, cookies, databases and generated keys), nginx with a Let's
 Encrypt certificate, a systemd service, branding, known-issue patches, and a
