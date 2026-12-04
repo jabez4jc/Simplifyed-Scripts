@@ -115,11 +115,11 @@ do not enable it on crypto instances.
 
 1. **Once:** get the current scripts and the `oa` command with the install line
    above. On a server with instances it only updates `/root/Simplifyed-Scripts`.
-2. **Once, if the instances were branded before `oa` existed:** `sudo oa brand all`.
-   Updates re-brand only instances carrying the `.simplifyed-branding` marker;
-   this brands every instance and marks it, with no restart needed (hard-refresh
-   the browser). Skip it to keep instances on OpenAlgo's own branding, or brand
-   one: `sudo oa brand /var/python/openalgo-flask/openalgo2`.
+2. **Branding:** updates brand every instance, including ones installed before
+   branding existed. To keep one on OpenAlgo's own branding, create
+   `/var/python/openalgo-flask/openalgoN/.simplifyed-no-branding` (installs with
+   `--no-branding` already have it); if it is already branded, also run
+   `sudo git -C /var/python/openalgo-flask/openalgoN checkout -- frontend/dist`.
 3. **Try one instance first, outside market hours:**
    ```bash
    sudo oa update openalgo1
@@ -202,7 +202,7 @@ gunicorn/eventlet), rebuild `.env` from the new `.sample.env` (new settings
 appear; every existing value - ports, credentials, keys, cookies, your own
 variables - is carried over; `ENV_CONFIG_VERSION` and the broker list follow
 upstream), run upstream's migrations as `www-data`, re-apply
-branding (marked instances only - see `oa brand all` above) and patches, start,
+branding (unless `.simplifyed-no-branding`) and patches, start,
 then `oa repair`. A failure exits non-zero.
 
 ```bash
@@ -322,8 +322,8 @@ symlink next to it for easy identification.
   `damaged-<time>/` holds databases `oa repair` moved aside (kept 7 days)
 - `venv/` - Python environment
 - `strategies/`, `keys/` (700), `log/`, `tmp/`
-- `.simplifyed-branding`, `.simplifyed-autoupdate` - markers: re-brand on
-  update / auto-update schedule
+- `.simplifyed-branding`, `.simplifyed-no-branding`, `.simplifyed-autoupdate` -
+  markers: branded / branding opted out (updates skip it) / auto-update schedule
 
 Server-wide:
 - `/root/Simplifyed-Scripts` - these scripts

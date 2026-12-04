@@ -576,8 +576,11 @@ else
     log_message "\n⚠ oa-patch-known-issues.sh not found - upstream mitigations NOT applied" "$YELLOW"
 fi
 
-# Brand the pre-built frontend and mark the instance so updates re-brand it.
-if [ "$BRANDING" = "y" ]; then
+# Brand the pre-built frontend. Updates brand every instance unless it carries
+# .simplifyed-no-branding, so an opt-out is recorded.
+if [ "$BRANDING" != "y" ]; then
+    sudo touch "$INSTANCE_DIR/.simplifyed-no-branding"
+else
     BRAND_SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/oa-apply-branding.sh"
     if [ -f "$BRAND_SCRIPT" ]; then
         log_message "\n🎨 Applying Simplifyed branding..." "$BLUE"

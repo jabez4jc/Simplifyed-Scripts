@@ -822,9 +822,11 @@ EOL
         log_message "⚠ oa-patch-known-issues.sh not found - upstream mitigations NOT applied" "$YELLOW"
     fi
 
-    # Apply branding to the pre-built frontend. This also drops a marker file in
-    # the instance so oa-update.sh re-brands it after every git pull.
-    if [ "$BRANDING" = "y" ]; then
+    # Apply branding to the pre-built frontend. Updates brand every instance
+    # unless it carries .simplifyed-no-branding, so an opt-out is recorded.
+    if [ "$BRANDING" != "y" ]; then
+        sudo touch "$INSTANCE_DIR/.simplifyed-no-branding"
+    else
         BRAND_SCRIPT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/oa-apply-branding.sh"
         if [ -f "$BRAND_SCRIPT" ]; then
             log_message "Applying Simplifyed branding..." "$BLUE"

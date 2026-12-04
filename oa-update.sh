@@ -296,12 +296,16 @@ reapply_overlays() {
 
     # Re-apply branding. The pull (or its reset --hard fallback) restores
     # upstream's frontend/dist, so this must run on every update or the instance
-    # comes back OpenAlgo-branded. No-op unless the instance carries the marker.
-    if [ -f "$instance_dir/.simplifyed-branding" ]; then
+    # comes back OpenAlgo-branded. Every instance is branded (and marked), also
+    # ones installed before branding existed, unless it opted out: installs with
+    # --no-branding / BRANDING=n carry .simplifyed-no-branding.
+    if [ -f "$instance_dir/.simplifyed-no-branding" ]; then
+        log_message "  Branding: off for this instance (.simplifyed-no-branding)" "$BLUE"
+    else
         local brand_script
         brand_script=$(find_helper_script "oa-apply-branding.sh")
         if [ -n "$brand_script" ]; then
-            log_message "  Re-applying Simplifyed branding..." "$BLUE"
+            log_message "  Applying Simplifyed branding..." "$BLUE"
             sudo bash "$brand_script" "$instance_dir" 2>&1 | tee -a "$UPDATE_LOG"
         else
             log_message "⚠ oa-apply-branding.sh not found - instance will show OpenAlgo branding" "$YELLOW"

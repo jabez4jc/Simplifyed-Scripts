@@ -387,7 +387,15 @@ $NEWEST_URL"; then
             say "⚠ $inst: could not fetch $ELIGIBLE_TAG" "$YELLOW"; continue
         fi
         if git -C "$dir" merge-base --is-ancestor "$sha" HEAD 2>/dev/null; then
-            say "· $inst: already on $ELIGIBLE_TAG or newer (v$(instance_version "$dir"))"; continue
+            say "· $inst: already on $ELIGIBLE_TAG or newer (v$(instance_version "$dir"))"
+            # Nothing to install, so oa-update.sh does not run: re-apply the
+            # branding here, or a branding fix waits for the next release.
+            # Restart-free (Flask reads frontend/dist per request).
+            if [ "$dry" -eq 0 ] && [ ! -f "$dir/.simplifyed-no-branding" ] \
+                && ! bash "$SCRIPT_DIR/oa-apply-branding.sh" "$dir" >/dev/null 2>&1; then
+                say "⚠ $inst: branding could not be re-applied (run: oa brand $inst)" "$YELLOW"
+            fi
+            continue
         fi
         if [ "$dry" -eq 1 ]; then
             say "→ $inst: would update v$(instance_version "$dir") to $ELIGIBLE_TAG" "$BLUE"; continue

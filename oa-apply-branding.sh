@@ -21,7 +21,7 @@
 # Usage:
 #   oa-apply-branding.sh                    # re-brand instances already marked (update path)
 #   oa-apply-branding.sh all                # retrofit every instance on this server, and mark them
-#   oa-apply-branding.sh /path/to/instance  # brand one instance, and mark it
+#   oa-apply-branding.sh openalgoN          # brand one instance (name or path), and mark it
 #   oa-apply-branding.sh --self-test        # verify patch logic against a synthetic dist
 #
 # Branding takes effect on the next page load: Flask reads frontend/dist per
@@ -63,17 +63,48 @@ brand_instance() {
     done
 
     # Start from upstream's dist, so rewrites an older version of this script
-    # made (e.g. /learn and docs links sent to simplifyed.in) are undone too.
+    # made (in place, or e.g. /learn and docs links sent to simplifyed.in) are
+    # undone too.
     git -c safe.directory="$dir" -C "$dir" checkout -- frontend/dist 2>/dev/null
 
     # Text pass first: it guards, and refuses to touch anything if upstream has
     # started using "OpenAlgo" as a value. Assets are only swapped once it passes.
-    python3 - "$dir" "$BRAND_URL" "$BRAND_NAME" <<'PY'
-import gzip, re, shutil, sys
+    python3 - "$dir" "$BRAND_URL" "$BRAND_NAME" "$SCRIPT_DIR/$(basename "${BASH_SOURCE[0]}")" <<'PY'
+import gzip, hashlib, os, re, sys
 from pathlib import Path
 
 root, brand_url, brand_name = Path(sys.argv[1]), sys.argv[2].rstrip("/"), sys.argv[3]
 dist = root / "frontend" / "dist"
+assets = dist / "assets"
+
+# Branded chunks are written under their OWN names (<chunk>.sfy-<tag>.js) and
+# only the branded index.html points at them; upstream's files stay untouched.
+# Flask serves /assets/* as immutable for a year, so a chunk rebranded in place
+# never reaches a browser or CDN that once fetched it unbranded (every visit
+# while the guard below refused to brand, 6 Nov - 2 Dec 2026). The tag hashes
+# this script and the brand, so changed rules get new URLs too.
+tag = ".sfy-" + hashlib.sha256(Path(sys.argv[4]).read_bytes()
+                               + f"{brand_url}|{brand_name}".encode()).hexdigest()[:6]
+ours = re.compile(r"\.sfy-[0-9a-f]{6}\.js$")
+upstream = sorted(p for p in assets.glob("*.js") if not ours.search(p.name))
+renamed = {p.name: p.name[:-3] + tag + ".js" for p in upstream}
+# Chunk names hold dots (html2canvas-pro.esm-<hash>.js), so match any file-ish
+# name and rename only exact chunk names: ./X.js imports, "assets/X.js" preload
+# lists, new URL("X.js", import.meta.url) workers, /assets/X.js in index.html.
+chunk_ref = re.compile(r"(?<![\w.-])[\w.-]+\.js(?![\w.-])")
+
+def relink(text):
+    return chunk_ref.sub(lambda m: renamed.get(m.group(0), m.group(0)), text)
+
+def write(path, data):
+    """Atomic, and only when the bytes differ: a torn read of an immutable
+    asset would be cached for a year, and an unchanged file keeps its .gz."""
+    if path.is_file() and path.read_bytes() == data:
+        return False
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
+    return True
 
 # Social links (footer icons, Login, FAQ, Home) go to Simplifyed's own
 # accounts. Exact URLs only: the lookahead leaves e.g. .../openalgo/issues alone.
@@ -164,22 +195,7 @@ def rewrite(text):
     text = text.replace("/images/openalgo-glyph.svg", "/images/simplifyed-glyph.png")
     return text
 
-def recompress(path):
-    """Refresh the .gz sibling Flask negotiates in serve_assets().
-
-    A stale sibling would ship the OLD bytes to every client that advertises
-    the encoding, so it must be rebuilt, never left behind. Upstream generates
-    only .gz now; a leftover .br from an older build is stale, so it goes.
-    """
-    gz = path.with_suffix(path.suffix + ".gz")
-    br = path.with_suffix(path.suffix + ".br")
-    if gz.exists():
-        with path.open("rb") as fin, gzip.open(gz, "wb", compresslevel=9) as fout:
-            shutil.copyfileobj(fin, fout)
-    if br.exists():
-        br.unlink()
-
-targets = sorted((dist / "assets").glob("*.js")) + [dist / "index.html"]
+targets = upstream + [dist / "index.html"]
 findings = []
 for path in targets:
     findings += guard(path.read_text(encoding="utf-8"), path.name)
@@ -193,16 +209,22 @@ if findings:
     sys.exit(2)
 
 changed = 0
-for path in sorted((dist / "assets").glob("*.js")):
-    before = path.read_text(encoding="utf-8")
-    after = rewrite(before)
-    if after != before:
-        path.write_text(after, encoding="utf-8")
-        recompress(path)
+for path in upstream:
+    data = relink(rewrite(path.read_text(encoding="utf-8"))).encode("utf-8")
+    new = assets / renamed[path.name]
+    if write(new, data):
         changed += 1
+        # serve_assets() prefers <asset>.gz; upstream builds it at startup, but
+        # this also runs on live instances, so build it here (after the source:
+        # upstream treats a .gz at least as new as its source as current).
+        gz = new.with_name(new.name + ".gz")
+        if len(data) >= 1024:
+            write(gz, gzip.compress(data, compresslevel=9, mtime=0))
+        elif gz.exists():
+            gz.unlink()
 
 index = dist / "index.html"
-text = rewrite(index.read_text(encoding="utf-8"))
+text = relink(rewrite(index.read_text(encoding="utf-8")))
 text = re.sub(r'(<meta name="description" content=")' + re.escape(brand_name) + r' - [^"]*"',
               r'\g<1>' + brand_name + ' - Algorithmic Trading Platform"', text)
 # Browsers cache /favicon.ico hard. A stable query string forces one refetch.
@@ -217,10 +239,17 @@ if "/images/favicon-32.png" not in text:
         '    <link rel="icon" type="image/png" sizes="32x32" href="/images/favicon-32.png?v=sfy1" />\n'
         '    <link rel="manifest" href="/images/site.webmanifest?v=sfy1" />\n'
         '    <link rel="apple-touch-icon"', 1)
-index.write_text(text, encoding="utf-8")
+write(index, text.encode("utf-8"))
 for stale in (dist / "index.html.gz", dist / "index.html.br"):
     if stale.exists():
         stale.unlink()
+# Only now, with index.html pointing at the new set: drop branded chunks of
+# earlier builds or tags, and .br files nothing generates any more.
+keep = set(renamed.values())
+for p in assets.iterdir():
+    base = p.name[:-3] if p.name.endswith((".gz", ".br")) else p.name
+    if (ours.search(base) and base not in keep) or p.name.endswith(".br"):
+        p.unlink()
 
 # Terminal banner only. Runtime identifiers (OPENALGO_*, DB paths) untouched.
 app = root / "app.py"
@@ -232,7 +261,7 @@ if app.exists():
                         f'"{brand_name} Algorithmic Trading Platform"')
     app.write_text(text, encoding="utf-8")
 
-print(f"  {changed} asset chunk(s) rebranded")
+print(f"  {changed} asset chunk(s) written as *{tag}.js")
 if list(dist.rglob("*")) and "OpenAlgo" in index.read_text(encoding="utf-8"):
     print("  WARNING: index.html still mentions OpenAlgo", file=sys.stderr)
 PY
@@ -265,7 +294,8 @@ PY
 }
 EOF
 
-    [ "$mark_it" = "mark" ] && touch "$dir/$MARKER_FILE"
+    # Branding an instance on purpose also ends an earlier opt-out
+    [ "$mark_it" = "mark" ] && touch "$dir/$MARKER_FILE" && rm -f "$dir/.simplifyed-no-branding"
     chown -R www-data:www-data "$dist" 2>/dev/null
     echo -e "${GREEN}✓ $dir branded ($BRAND_NAME)${NC}"
     BRANDED=$((BRANDED + 1))
@@ -284,7 +314,12 @@ self_test() {
 <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
 <meta name="description" content="OpenAlgo - Open Source, Self-Hosted Trading Platform for Algo, Options and Discretionary Traders" />
 <title>OpenAlgo</title>
+<script type="module" crossorigin src="/assets/index-aaa111.js"></script>
 </head><body></body></html>
+EOF
+    cat > "$tmp/frontend/dist/assets/index-aaa111.js" <<'EOF'
+import{a}from"./Home-abc123.js";const d=["assets/Misc-def456.js","assets/index-x.css"];
+w=new URL("Misc-def456.js",import.meta.url);x="./x-Home-abc123.js";t=`OpenAlgo`;
 EOF
     cat > "$tmp/frontend/dist/assets/Home-abc123.js" <<'EOF'
 (0,M.jsx)(`img`,{src:`/logo.png`,alt:`OpenAlgo`,className:`h-8 w-8`}),(0,M.jsx)(`span`,{className:`text-xl font-semibold`,children:`OpenAlgo`})
@@ -306,7 +341,11 @@ import{n as Ae}from"./OpenAlgoChart-mu29D_Fk.js";m={OpenAlgoDataFeed:()=>Ju};
 dl=`https://github.com/marketcalls/OpenAlgo-Excel/releases/download/v1/OpenAlgoSetup.exe`;
 q=`xattr -dr com.apple.quarantine "/Applications/OpenAlgo Desktop.app"`;n={name:`OpenAlgo Desktop`};
 EOF
-    gzip -9 -k "$tmp/frontend/dist/assets/Misc-def456.js"
+    printf '/*%01100d*/\n' 0 >> "$tmp/frontend/dist/assets/Misc-def456.js"   # >= 1 KB: gets a .gz
+    cp "$tmp/frontend/dist/assets/Misc-def456.js" "$tmp/Misc.upstream"
+    # Branded chunks of an earlier tag/build: removed once index.html moves on
+    printf 'old' > "$tmp/frontend/dist/assets/Old-zzz999.sfy-000000.js"
+    printf 'old' > "$tmp/frontend/dist/assets/Old-zzz999.sfy-000000.js.gz"
     printf 'print("Starting OpenAlgo...")\n_t = f" OpenAlgo v{_ver} "\n_sl = "Your Personal Algo Trading Platform"\n' > "$tmp/app.py"
 
     BRANDED=0; SKIPPED=0; FAILED=0
@@ -319,9 +358,10 @@ EOF
     check_absent() {
         if grep -qF "$2" "$3"; then echo -e "  ${RED}✗${NC} $1"; fails=$((fails+1)); else echo -e "  ${GREEN}✓${NC} $1"; fi
     }
-    local idx="$tmp/frontend/dist/index.html"
-    local misc="$tmp/frontend/dist/assets/Misc-def456.js"
-    local home="$tmp/frontend/dist/assets/Home-abc123.js"
+    local idx="$tmp/frontend/dist/index.html" a="$tmp/frontend/dist/assets"
+    local misc home entry
+    misc=$(echo "$a"/Misc-def456.sfy-*.js); home=$(echo "$a"/Home-abc123.sfy-*.js)
+    entry=$(echo "$a"/index-aaa111.sfy-*.js)
 
     check        "title rebranded"                  "<title>Simplifyed</title>" "$idx"
     check        "description rebranded"            "Simplifyed - Algorithmic Trading Platform" "$idx"
@@ -359,18 +399,33 @@ EOF
     check        "OpenAlgo Skills kept"             "\`OpenAlgo Skills\`" "$home"
     check        "other Home copy rebranded"        "Connect your Simplifyed account" "$home"
     check        "app.py banner rebranded"          "Starting Simplifyed..." "$tmp/app.py"
+    # Branded chunks live under their own names, so no browser or CDN can hold
+    # an unbranded copy of the URL. Upstream's files are left as they were.
+    check        "index.html loads branded entry"   "src=\"/assets/$(basename "$entry")\"" "$idx"
+    check        "static import relinked"           "from\"./$(basename "$home")\"" "$entry"
+    check        "preload list relinked"            "\"assets/$(basename "$misc")\"" "$entry"
+    check        "worker URL relinked"              "new URL(\"$(basename "$misc")\"" "$entry"
+    check        "CSS and look-alike names kept"    "\"assets/index-x.css\"]" "$entry"
+    check        "name suffix not relinked"         "x=\"./x-Home-abc123.js\"" "$entry"
+    check        "entry copy rebranded"             "t=\`Simplifyed\`" "$entry"
+    if cmp -s "$a/Misc-def456.js" "$tmp/Misc.upstream"; then echo -e "  ${GREEN}✓${NC} upstream chunk untouched"
+    else echo -e "  ${RED}✗${NC} upstream chunk untouched"; fails=$((fails+1)); fi
+    if [ ! -e "$a/Old-zzz999.sfy-000000.js" ] && [ ! -e "$a/Old-zzz999.sfy-000000.js.gz" ]; then
+        echo -e "  ${GREEN}✓${NC} earlier branded chunks removed"
+    else echo -e "  ${RED}✗${NC} earlier branded chunks removed"; fails=$((fails+1)); fi
 
-    # A stale .gz would serve the pre-branding bytes to every gzip client.
-    if [ -f "$misc.gz" ] && gzip -dc "$misc.gz" | grep -qF "Simplifyed Charts"; then
-        echo -e "  ${GREEN}✓${NC} .gz sibling refreshed"
+    # serve_assets() prefers the .gz, so it must hold the branded bytes.
+    if [ -f "$misc.gz" ] && gzip -dc "$misc.gz" | cmp -s - "$misc"; then
+        echo -e "  ${GREEN}✓${NC} .gz sibling matches the branded chunk"
     else
-        echo -e "  ${RED}✗${NC} .gz sibling refreshed"; fails=$((fails+1))
+        echo -e "  ${RED}✗${NC} .gz sibling matches the branded chunk"; fails=$((fails+1))
     fi
 
-    # Idempotency: a second pass must change nothing.
-    local before; before=$(cat "$idx" "$misc" "$home" "$tmp/app.py" | md5sum 2>/dev/null || cat "$idx" "$misc" "$home" "$tmp/app.py" | md5)
+    # Idempotency: a second pass must change nothing, file names included.
+    snapshot() { (cd "$tmp" && ls -R frontend && cat frontend/dist/index.html frontend/dist/assets/* app.py) | { md5sum 2>/dev/null || md5; }; }
+    local before; before=$(snapshot)
     brand_instance "$tmp" "nomark" >/dev/null 2>&1
-    local after; after=$(cat "$idx" "$misc" "$home" "$tmp/app.py" | md5sum 2>/dev/null || cat "$idx" "$misc" "$home" "$tmp/app.py" | md5)
+    local after; after=$(snapshot)
     if [ "$before" = "$after" ]; then
         echo -e "  ${GREEN}✓${NC} idempotent on re-run"
     else
@@ -388,7 +443,8 @@ EOF
     if brand_instance "$guard_dir" "nomark" >/dev/null 2>&1; then
         echo -e "  ${RED}✗${NC} guard aborts when OpenAlgo is used as a value"; fails=$((fails+1))
     elif [ "$(cat "$guard_dir/frontend/dist/assets/Danger-000.js")" = "$before_guard" ] \
-         && [ ! -f "$guard_dir/frontend/dist/logo.png" ]; then
+         && [ ! -f "$guard_dir/frontend/dist/logo.png" ] \
+         && ! compgen -G "$guard_dir/frontend/dist/assets/*.sfy-*" >/dev/null; then
         echo -e "  ${GREEN}✓${NC} guard aborts and changes nothing when OpenAlgo is a value"
     else
         echo -e "  ${RED}✗${NC} guard aborted but left partial changes"; fails=$((fails+1))
@@ -439,11 +495,13 @@ case "${1:-}" in
         exit 0
         ;;
     *)
-        if [ ! -d "$1" ]; then
-            echo -e "${RED}Not a directory: $1${NC}" >&2
+        # An instance directory, or its name (openalgo3)
+        dir="$1"; [ -d "$dir" ] || dir="$BASE_DIR/$1"
+        if [ ! -f "$dir/app.py" ]; then
+            echo -e "${RED}Not an OpenAlgo instance: $1${NC}" >&2
             exit 1
         fi
-        brand_instance "$1" "mark"
+        brand_instance "$dir" "mark"
         ;;
 esac
 
