@@ -29,6 +29,12 @@
 
 set -uo pipefail
 
+# systemd starts the timer's run without HOME. git then cannot read root's
+# ~/.gitconfig, which holds safe.directory for the www-data-owned instances,
+# and refuses every one of them ("dubious ownership").
+[ -n "${HOME:-}" ] || HOME=$(getent passwd "$(id -u)" | cut -d: -f6)
+export HOME
+
 BASE_DIR="/var/python/openalgo-flask"
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 CONF_FILE="/etc/simplifyed/auto-update.conf"
@@ -418,7 +424,7 @@ $NEWEST_URL"; then
 
     local sunday=0; [ "$(TZ=Asia/Kolkata date +%u)" = 7 ] && sunday=1
     local updated=() rolled_back=() broken=() patched=() patch_reverted=() patch_broken=()
-    local dir inst schedule sha rc backup
+    local unreachable=() dir inst schedule sha rc backup err
     for dir in "$BASE_DIR"/openalgo[0-9]*; do
         [ -f "$dir/$MARKER" ] || continue
         inst=$(basename "$dir"); schedule=$(cat "$dir/$MARKER")
@@ -426,9 +432,10 @@ $NEWEST_URL"; then
             say "· $inst: Sunday-only, skipped"; continue
         fi
         git config --global --add safe.directory "$dir" 2>/dev/null
-        if ! git -C "$dir" fetch -q --force origin "refs/tags/$ELIGIBLE_TAG:refs/tags/$ELIGIBLE_TAG" 2>/dev/null \
+        if ! err=$(git -C "$dir" fetch -q --force origin "refs/tags/$ELIGIBLE_TAG:refs/tags/$ELIGIBLE_TAG" 2>&1) \
             || ! sha=$(git -C "$dir" rev-parse --verify --quiet "refs/tags/$ELIGIBLE_TAG^{commit}"); then
-            say "⚠ $inst: could not fetch $ELIGIBLE_TAG" "$YELLOW"; continue
+            say "⚠ $inst: could not fetch $ELIGIBLE_TAG: ${err%%$'\n'*}" "$YELLOW"
+            unreachable+=("$inst"); continue
         fi
         if git -C "$dir" merge-base --is-ancestor "$sha" HEAD 2>/dev/null; then
             say "· $inst: already on $ELIGIBLE_TAG or newer (v$(instance_version "$dir"))"
@@ -486,11 +493,14 @@ $NEWEST_URL"; then
     [ ${#patched[@]} -gt 0 ] && msg+="🩹 Known-issue patch applied (restarted): ${patched[*]}"$'\n'
     [ ${#patch_reverted[@]} -gt 0 ] && msg+="⚠️ A known-issue patch broke ${patch_reverted[*]} and was undone. Remaining instances were not touched."$'\n'
     [ ${#patch_broken[@]} -gt 0 ] && msg+="🚨 Not serving after a known-issue patch AND its undo: ${patch_broken[*]} - needs attention now. Log: $LOG_FILE"$'\n'
+    # Was silent before: an instance whose fetch fails is never updated, branded or patched
+    [ ${#unreachable[@]} -gt 0 ] && msg+="⚠️ Could not fetch $ELIGIBLE_TAG, so not checked: ${unreachable[*]}. Log: $LOG_FILE"$'\n'
     if [ -n "$msg" ]; then
         say "$msg"
         telegram_send "🖥 $(server_name)"$'\n'"$msg" || say "⚠ Telegram notification failed" "$YELLOW"
     fi
-    [ ${#rolled_back[@]} -eq 0 ] && [ ${#broken[@]} -eq 0 ] && [ ${#patch_reverted[@]} -eq 0 ] && [ ${#patch_broken[@]} -eq 0 ]
+    [ ${#rolled_back[@]} -eq 0 ] && [ ${#broken[@]} -eq 0 ] && [ ${#patch_reverted[@]} -eq 0 ] && [ ${#patch_broken[@]} -eq 0 ] \
+        && [ ${#unreachable[@]} -eq 0 ]
 }
 
 self_test() {
